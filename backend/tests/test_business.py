@@ -70,8 +70,12 @@ def test_workshop_withdraw_cascades_to_lineage():
 
     lineage_nodes = store.cross_ref("lineage", "workshop_id", 1)
     assert len(lineage_nodes) > 0
+    # 工坊 1 旗下的谱系 4 仍有已确认学徒王小明，撤回只能停在“撤回中”，
+    # 名录与谱系必须保持一致，不能出现谱系被判已撤回、学徒却还在册的错位。
+    assert store.find("workshop", 1)["withdrawal_state"] == "撤回中"
     for node in lineage_nodes:
-        assert node["status"] == "已撤回"
+        assert node["withdrawal_state"] == "撤回中"
+        assert node["status"] != "已撤回"
 
 
 # ==================== 2. 谱系→学徒跨模块校验 ====================

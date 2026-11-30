@@ -41,7 +41,7 @@
             <span v-else class="no-link-status">—</span>
           </td>
           <td class="row-actions">
-            <button v-for="action in meta.actions" :key="action" class="link" type="button" :data-testid="`action-${row.id}-${action}`" @click="runAction(action, row)">{{ action }}</button>
+            <button v-for="action in visibleActions(row)" :key="action" class="link" type="button" :data-testid="`action-${row.id}-${action}`" @click="runAction(action, row)">{{ action }}</button>
           </td>
         </tr>
         <tr v-if="!rows.length"><td :colspan="meta.fields.length + (linkedStatusCol ? 3 : 2)" class="empty-state">暂无{{ meta.name }}数据，可先登记{{ meta.entity }}</td></tr>
@@ -61,6 +61,21 @@
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">{{ creating ? '提交中…' : '确认登记' }}</button>
+        </div>
+      </form>
+    </div>
+    <div v-if="pendingTransferRow" class="modal-backdrop" data-testid="transfer-modal">
+      <form class="modal" @submit.prevent="submitTransfer">
+        <h3>为 {{ pendingTransferRow['学员姓名'] }} 办理改隶</h3>
+        <label class="create-field"><span>目标谱系</span>
+          <select v-model="transferTarget" data-testid="transfer-target">
+            <option value="">— 请选择 —</option>
+            <option v-for="opt in lineageOptions" :key="opt.id" :value="String(opt.id)">{{ opt.label }}（ID:{{ opt.id }}）</option>
+          </select>
+        </label>
+        <div class="page-actions">
+          <button class="btn" type="button" @click="pendingTransferRow = null">取消</button>
+          <button class="btn primary" data-testid="submit-transfer" type="submit">确认改隶</button>
         </div>
       </form>
     </div>
@@ -96,6 +111,19 @@ const CROSS_MODULE_LINKS: Record<string, { key: string; label: string }[]> = {
 }
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
+// 谱系/工坊的撤回未结案与学徒改隶需要额外动作；元数据里登记后在此统一渲染。
+const extraActionsFor = computed(() => meta.extraActions ?? [])
+function visibleActions(row: EntryRow): string[] {
+  const actions = [...meta.actions]
+  for (const extra of extraActionsFor.value) {
+    if (extra.whenField && !(extra.whenValues ?? []).includes(String(row[extra.whenField] ?? ''))) continue
+    actions.push(extra.action)
+  }
+  return actions
+}
+const transferTarget = ref('')
+const pendingTransferRow = ref<EntryRow | null>(null)
+const lineageOptions = ref<{ id: number; label: string }[]>([])
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
@@ -118,7 +146,7 @@ function linkedStatusText(row: EntryRow): string | null {
   return null
 }
 function statusClass(status: string): string {
-  const m: Record<string,string> = {'已确认':'status-confirmed','已通过':'status-confirmed','待确认':'status-pending','已撤回':'status-withdrawn','草稿':'status-draft','不合格':'status-fail','未通过':'status-fail'}
+  const m: Record<string,string> = {'已确认':'status-confirmed','已通过':'status-confirmed','待确认':'status-pending','已撤回':'status-withdrawn','撤回中':'status-pending','草稿':'status-draft','不合格':'status-fail','未通过':'status-fail'}
   return m[status] ?? ''
 }
 async function fetchLinkedStatuses(moduleKey: string): Promise<Record<number, string>> {
@@ -138,7 +166,35 @@ function resetFilters() { filters.value = {}; void reload() }
 async function exportRows() { errorMessage.value = ''; try { await downloadEntries(meta.key, filters.value) } catch (error) { errorMessage.value = error instanceof Error ? error.message : '导出失败' } }
 function openCreate() { createValues.value = Object.fromEntries(meta.fields.map((field) => [field, ''])); errorMessage.value = ''; showCreate.value = true }
 async function submitCreate() { creating.value = true; errorMessage.value = ''; try { const result = await createEntry(meta.key, createValues.value); if (!result.ok) throw new Error(result.message); showCreate.value = false; await reload() } catch (error) { errorMessage.value = error instanceof Error ? error.message : '登记失败' } finally { creating.value = false } }
-async function runAction(action: string, row: EntryRow) { errorMessage.value = ''; try { const result = await applyAction(meta.key, Number(row.id), action); if (!result.ok) throw new Error(result.message); await reload() } catch (error) { errorMessage.value = error instanceof Error ? error.message : '操作失败' } }
+async function runAction(action: string, row: EntryRow) {
+  if (action === '改隶') { pendingTransferRow.value = row; transferTarget.value = ''; return }
+  await submitAction(action, row)
+}
+async function submitAction(action: string, row: EntryRow, targetLineageId = '') {
+  errorMessage.value = ''; try {
+    const result = targetLineageId
+      ? await applyAction(meta.key, Number(row.id), action, Number(targetLineageId))
+      : await applyAction(meta.key, Number(row.id), action)
+    if (!result.ok) throw new Error(result.message); await reload()
+  } catch (error) { errorMessage.value = error instanceof Error ? error.message : '操作失败' }
+}
+async function submitTransfer() {
+  if (!pendingTransferRow.value || !transferTarget.value) { errorMessage.value = '请选择目标谱系'; return }
+  // 目标谱系必须是已确认谱系，未确认的选项直接拦下，避免改隶后才报错。
+  const chosen = lineageOptions.value.find((opt) => String(opt.id) === transferTarget.value)
+  if (chosen) {
+    try {
+      const payload = await listEntries('lineage', {})
+      if (!payload.items.some((item) => Number(item.id) === chosen.id && String(item.status) === '已确认')) {
+        errorMessage.value = '目标谱系尚未确认，无法接收学徒'
+        return
+      }
+    } catch { /* 读取失败时交由后端校验 */ }
+  }
+  const row = pendingTransferRow.value
+  pendingTransferRow.value = null
+  await submitAction('改隶', row, transferTarget.value)
+}
 let requestNumber = 0
 async function reload() {
   const current = ++requestNumber; errorMessage.value = ''
@@ -146,6 +202,7 @@ async function reload() {
   const seen = new Set<string>()
   for (const ref of crossRefs.value) { if (!seen.has(ref.targetModule)) { seen.add(ref.targetModule); linkedStatusCache.value[ref.targetModule] = await fetchLinkedStatuses(ref.targetModule) } }
   for (const ref of crossRefs.value) { if (!crossRefCache.value[ref.field]) { crossRefCache.value[ref.field] = await fetchCrossRefOptions(ref.targetModule) } }
+  if (meta.key === 'apprentice') lineageOptions.value = await fetchCrossRefOptions('lineage')
 }
 onMounted(reload)
 </script>

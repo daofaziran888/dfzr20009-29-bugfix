@@ -29,3 +29,8 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 动作可能携带的业务参数（如改隶目标谱系），由领域服务读取后自行校验。
+    values: dict[str, Any] = Field(default_factory=dict)
+    lineage_id: int | None = None
+    target_lineage_id: int | None = None
+    workshop_id: int | None = None

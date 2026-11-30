@@ -38,10 +38,16 @@ export async function runAction(
   key: string,
   id: number,
   action: string,
+  targetLineageId?: number,
 ): Promise<ActionResult> {
+  const body: Record<string, unknown> = { action }
+  if (targetLineageId !== undefined) {
+    body.target_lineage_id = targetLineageId
+    body.values = { target_lineage_id: targetLineageId }
+  }
   const response = await request(`/api/${key}/${id}/actions`, {
     method: 'POST',
-    body: JSON.stringify({ action }),
+    body: JSON.stringify(body),
   })
   return await response.json()
 }

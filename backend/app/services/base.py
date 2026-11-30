@@ -58,6 +58,11 @@ class BaseModuleService:
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+        # 关联ID（lineage_id / technique_id / workshop_id 等）也要落库，
+        # 否则登记时校验过的跨模块关系在后续动作里会丢失。
+        for key, value in values.items():
+            if key.endswith("_id") and key not in entry:
+                entry[key] = int(value) if isinstance(value, str) and value.isdigit() else value
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False

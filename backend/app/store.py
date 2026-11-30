@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import threading
 
 from app.seed import SEED_ROWS
 
@@ -15,6 +16,9 @@ class Store:
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        # 跨模块状态流转（工坊撤回、学徒改隶）需要把多个模块的读写放在同一把锁里，
+        # 避免撤回快照与改隶事务交错后出现“谱系已撤回但仍有在册学徒”的错位。
+        self.lock = threading.RLock()
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -32,7 +36,7 @@ class Store:
 
     @contextmanager
     def edit(self, module):
-        with closing(self.connect()) as db, db:
+        with self.lock, closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             records = self.read(db, module)
             token = self.active.set((db, module, records))
@@ -52,6 +56,23 @@ class Store:
         ).fetchone()
         return json.loads(row[0]) if row else []
 
+    @contextmanager
+    def transaction(self, modules: list[str]):
+        """把多个模块的读写收敛到同一次提交：任一步失败则整体回滚。"""
+        with self.lock, closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            records = {module: self.read(db, module) for module in modules}
+            token = self.active.set((db, None, records))
+            try:
+                yield records
+                for module in modules:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(records[module], ensure_ascii=False), module),
+                    )
+            finally:
+                self.active.reset(token)
+
     def module_names(self):
         return sorted(SEED_ROWS)
 
@@ -59,6 +80,8 @@ class Store:
         active = self.active.get()
         if active:
             db, current, records = active
+            if isinstance(records, dict):
+                return records[module]
             return records if module == current else self.read(db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
